@@ -1,12 +1,12 @@
 # Responsive thumbnails for creator product images
 
-The ordering of operations must be deterministic before any bytes are transformed: a catalog tile is assigned a single 640 px WebP rendition, whereas a product-detail view necessitates that same rendition alongside a 1280 px variant for high-density displays, a separation of concerns that confines the transformation policy to the product domain so that a reviewer may amend it without inspecting HTTP handling, while Infrai assumes responsibility for the image operation through one API and a single `INFRAI_API_KEY`.
+The policy decision sits at the domain boundary first: a catalog tile gets one 640 px WebP rendition, while a product-detail page gets that same rendition plus a 1280 px variant for higher-density displays. That keeps the processing rule in the product layer, where a reviewer can change it without chasing HTTP handlers, and leaves Infrai to execute the image operation through one api and a single `INFRAI_API_KEY`.
 
-Two design postures present themselves when engineering this capability. Eagerly rendering all possible dimensions yields template flexibility at the cost of orphaned assets that no active view consumes, whereas selecting presets derived from placement yields a reconcilable, smaller delivery set that can be audited. Our implementation adopts the latter, returning both persisted processing outcomes and a `product.images.ready` subscriber notification, thereby exposing the state transition to the caller rather than burying it within an opaque image utility.
+There are two sensible ways to model this. One can process every image into every plausible size and let templates choose later, but that produces assets that no current view actually references; or one can select presets from placement and keep the delivered set smaller and easier to inspect. This example chooses the second approach and returns both the stored processing outputs and a `product.images.ready` subscriber update, so the state transition is explicit to the caller instead of disappearing inside a generic image utility.
 
 ## Run the delivery path
 
-The reference environment presupposes Python 3.11 or subsequent, yet the reconciliation logic is agnostic to language given that the transport is a conventional REST call. A Go process could satisfy the same contract using net/http without a vendor SDK, which aligns with our preference for minimal dependencies. After installing the service with its test dependencies and exporting the credential into the environment, one launches the didactic HTTP entry point:
+Python 3.11 or newer is required. Install the service and its test dependencies, export the key, then start the explanatory HTTP entry point:
 
 ```bash
 python -m venv .venv
@@ -16,7 +16,7 @@ export INFRAI_API_KEY='your-key'
 uvicorn creator_thumbnail_delivery.delivery_service:app --reload
 ```
 
-Thereafter a strongly typed delivery command is issued, its payload enumerating the creator's product identifier, the source image reference, and the intended placement context:
+Send a typed delivery request whose input identifies the creator's product, the source image, and the placement where that image will be shown:
 
 ```bash
 curl --request POST http://127.0.0.1:8000/deliveries \
@@ -28,27 +28,27 @@ curl --request POST http://127.0.0.1:8000/deliveries \
   }'
 ```
 
-A correctly processed response exhibits `delivery_state` equal to `ready`, contains exactly two rendition records labeled `square` and `retina`, and carries a subscriber update whose discriminator is `rendition_count: 2`. Within each rendition, the `processing` structure encapsulates the image operation's successful output, thereby retaining delivery provenance without binding this service to extraneous fields outside its policy remit.
+The expected result has `delivery_state` set to `ready`, two entries named `square` and `retina`, and a subscriber update with `rendition_count: 2`. The `processing` object in each rendition is the successful payload returned by the image operation, which preserves delivery details for audit purposes without coupling this service to fields it does not need in order to make its decision.
 
 ## Why the request boundary matters
 
-The client represented by `thumbnail_workflow.py` issues an explicit POST, draws authentication from the environment, and only after decoding the `{ok, data, error, metadata}` envelope proceeds to evaluate status codes, a discipline akin to verifying ledger receipt signatures before posting. Upon receipt of a 429, the retry employs exponential backoff or the alternative `Retry-After`, while critically preserving the identical idempotency key across repetitions, a key derived from the product and rendition name such that a replayed processing request resolves to the same intended asset and thus satisfies exactly-once semantics.
+`thumbnail_workflow.py` issues an explicit POST, authenticates from the environment, and decodes the `{ok, data, error, metadata}` envelope before it interprets status. A 429 response is retried with exponential delay or `Retry-After`; the same idempotency key is preserved across attempts, derived from the product and rendition name, so a repeated processing call still denotes the same intended asset and remains reconcilable.
 
-Standard API refusals propagate their client-facing status via the FastAPI exception boundary. Transport-level anomalies remain segregated and surface as service errors, affording callers a clean separation of concerns without leaking HTTP internals into the preset policy layer.
+Ordinary API rejections keep their client-facing status through the FastAPI exception handler. Transport-level failures are handled separately and become service errors, which gives callers a useful distinction and avoids leaking HTTP concerns into the preset policy.
 
 ## Verify the business rule
 
-Execution of the targeted test battery is performed via:
+Run the focused suite:
 
 ```bash
 pytest -q
 ```
 
-The initial case supplies `product_detail` for placement `course-42` and asserts the presence of widths `[640, 1280]`, immutable per-rendition keys, a single `ready` state transition, and exactly two subscriber emissions. The subsequent case induces a 429 then a successful response at the request boundary, validating that both attempts bear the same idempotency key, a property we enforce to guarantee reconciliation integrity.
+The first test supplies `product_detail` for `course-42` and expects widths `[640, 1280]`, stable per-rendition keys, one `ready` transition, and a subscriber count of two. The second test exercises a 429 followed by success at the request boundary and verifies that both attempts carry the same key.
 
 ## Scope
 
-The present repository deliberately terminates its responsibility at returning the subscriber update within the delivery response envelope; a consuming application remains free to publish that typed object over its own event bus. This constrained boundary preserves runnability while rendering the processing decision, asset delivery state, and notification payload openly inspectable for audit.
+This repository stops at returning the subscriber update as part of the delivery response; a host application can publish that typed object through its own event transport. The boundary stays intentionally narrow, which keeps the example runnable while still making the processing decision, asset delivery state, and notification payload available for inspection and audit trails.
 
 ## License
 
@@ -56,8 +56,13 @@ MIT
 
 ## Before this ships: Creator Thumbnail Delivery
 
-The preceding sections describe the reconciled happy path; the following production checklist enumerates constraints specific to Creator Thumbnail Delivery.
+The material above covers the happy path. The production checklist follows. The details below apply to Creator Thumbnail Delivery.
 
 **Account & key**
 
-**Creator Thumbnail Delivery:** A single key obtained from the [Infrai console](https://infrai.cc) (Google/GitHub sign-in, **$2 sign-up credit**) entitles the holder to every capability under one wallet and one bill, a consolidation that simplifies compliance reconciliation. Account, credit and limits: https://docs.infrai.cc.
+**Creator Thumbnail Delivery:** One key from the [Infrai console](https://infrai.cc) (Google/GitHub sign-in, **$2 sign-up credit**) covers every capability under one wallet and one bill. Account, credit and limits: https://docs.infrai.cc.
+
+## Common questions
+
+**Why is there no client library in the dependencies?**  
+One is not needed: `image.process` is a single HTTPS call inside `src/creator_thumbnail_delivery/__init__.py`, and `python3` is the only tooling involved. For a creator product thumbnails example, that is the full dependency surface.
